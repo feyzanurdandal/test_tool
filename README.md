@@ -275,7 +275,8 @@ Senaryo ekranındaki **JSON’dan Adım Oluştur** ve **Değişecek Değerleri S
 
 ## Tarayıcıdan senaryo kaydı ve canlı izleme
 
-Bu sürümde görüntü, mevcut panel bağlantısından yaklaşık saniyede bir alınır.
+Görüntü, mevcut panel bağlantısından sürekli yenilenir: bir kare gelince yaklaşık 150 ms sonra yenisi istenir.
+Kayıtta bu daha akıcı bir görüntü verir; canlı test izlemede kareleri worker en sık yaklaşık 900 ms'de bir üretir.
 noVNC, VNC portu, sanal masaüstü veya WebSocket reverse proxy ayarı gerekmez.
 Docker'da tarayıcı headless çalışır; gerçek sayfa görüntüsü panelde gösterilir ve
 paneldeki tıklama/klavye komutları Playwright üzerinden bu tarayıcıya iletilir.
