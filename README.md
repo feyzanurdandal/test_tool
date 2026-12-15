@@ -72,7 +72,7 @@ AI anahtarları yönetici Ayarlar panelinden yönetilebilir. Docker yapılandır
 
 ## Docker ile yerel test — sertifikasız
 
-Bu yöntem yalnızca backend'i başlatır ve portu **127.0.0.1:3000** üzerinde açar. Docker içindeki Chromium headless çalışır. nginx/TLS bu yöntemle test edilmez.
+Bu yöntem backend'i (tek süreç + gömülü worker) ve Redis'i başlatır, portu **127.0.0.1:3000** üzerinde açar; `.env` içinde `REDIS_PASSWORD` tanımlı olmalıdır. Ayrık servisleri (worker/recorder/nginx) denemek için komuta `--profile split` eklenir. Docker içindeki Chromium headless çalışır. nginx/TLS bu yöntemle test edilmez.
 
 Docker Desktop'ı açın. Aynı portu kullanan `npm start` sürecini durdurun. Proje kökünde:
 
@@ -80,7 +80,7 @@ Docker Desktop'ı açın. Aynı portu kullanan `npm start` sürecini durdurun. P
 docker version
 docker compose version
 docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d node-backend
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d node-backend redis
 docker compose ps
 docker compose logs --tail=100 node-backend
 ```
@@ -218,6 +218,23 @@ npm audit
 | public/ | Yerel arayüz dosyaları |
 | tests/ai-security.spec.ts | Playwright/Stagehand koşucusu |
 | unit-tests/, security-tests/ | Otomatik regresyonlar ve tarayıcı kontrolleri |
+
+### Servisler ve roller
+
+Aynı imaj `APP_ROLE` ile üç rolde çalışır; Docker'da dört konteyner + nginx vardır:
+
+| Servis | Rol | Görev | Chromium |
+|---|---|---|---|
+| node-backend | `api` | Arayüz, API, kimlik doğrulama; testleri Redis kuyruğuna yazar | yok |
+| worker | `worker` (`node worker.js`) | Kuyruktan test alır, Playwright/Stagehand ile koşturur, raporu yazar | var |
+| recorder | `recorder` | Tarayıcıdan kayıt ve canlı izleme karesi (nginx `/api/scenarios/browser/` yolunu buraya yönlendirir) | var |
+| redis | – | Kalıcı kuyruk; yalnızca iç ağda, parolalı, `appendonly` açık | – |
+
+`QUEUE_DRIVER=memory` + `APP_ROLE=all` (varsayılan) eski tek süreç davranışıdır; Redis gerekmez, yerel geliştirmede ve geri dönüşte kullanılır. Roller sırlarını ayrı görür: worker `JWT_SECRET`'ı, recorder `ENCRYPTION_KEY` ve yapay zeka anahtarlarını almaz.
+
+**Kuyruk (Redis).** Redis'e yalnızca kimlikler ve durum yazılır (senaryo adımı, yapay zeka anahtarı, parola yazılmaz; worker bunları DPU'dan kendisi okur). İşi worker'a BullMQ teslim eder; sıra kararını (öncelik, en az testi koşan kullanıcı, dönüşümlü) süreç içi kuyrukla aynı kural verir. API'nin yeniden başlaması veya çökmesi sıradaki ve koşan testleri etkilemez. Worker beklenmedik biçimde ölürse koşan işin nabzı kesilir; iş birkaç saniye içinde "altyapı hatası" ile **başarısız** kapatılır ve **otomatik yeniden denenmez** (testlerin yan etkisi olabilir); kullanıcı testi yeniden başlatır.
+
+**Canlı izleme.** Test karelerini worker `LIVE_DIR` (paylaşımlı `test-live` volume) altına yazar; API/recorder aynı klasörden okur. Oturum durumu klasördeki `meta.json` ve `state.json` dosyalarındadır, bu yüzden hangi süreç yazarsa yazsın görünür. Biten oturumlar 2 dk sonra, sahipsizler 2 saat sonra temizlenir.
 
 ### Test akışı
 
@@ -357,15 +374,15 @@ volume'ünü silmeyin; artan veri sayacınız oradadır.
 
 ### Sunucu boyutlandırma
 
-Her eşzamanlı test ≈ 0,7-1 GB RAM ve ≈ 0,5-1 çekirdek kullanır (Chromium + Stagehand + Playwright). Varsayılan ayar (`RUN_CONCURRENCY=2`, `APP_MEM_LIMIT=3g`, `APP_CPUS=2.0`) 2 çekirdek / 4 GB'lık küçük bir sunucuya uygundur. Büyütmek için `.env` içinde üç değeri birlikte artırın (kural: `APP_MEM_LIMIT ≈ 1 GB + RUN_CONCURRENCY × 1 GB`, `APP_CPUS ≈ RUN_CONCURRENCY`). Örnek:
+Her eşzamanlı test ≈ 0,7-1 GB RAM ve ≈ 0,5-1 çekirdek kullanır (Chromium + Stagehand + Playwright). Varsayılan ayar (`RUN_CONCURRENCY=2`, `WORKER_MEM_LIMIT=3g`, `WORKER_CPUS=2.0`) 2 çekirdek / 4 GB'lık küçük bir sunucuya uygundur. Büyütmek için `.env` içinde üç değeri birlikte artırın (kural: `WORKER_MEM_LIMIT ≈ 1 GB + RUN_CONCURRENCY × 1 GB`, `WORKER_CPUS ≈ RUN_CONCURRENCY`). Kayıt servisi ayrıca `RECORD_MAX × ≈ 0,7 GB` (`RECORDER_MEM_LIMIT`), API ≈ 1 GB gerektirir. Örnek:
 
-| Sunucu | RUN_CONCURRENCY | APP_MEM_LIMIT | APP_CPUS |
+| Sunucu | RUN_CONCURRENCY | WORKER_MEM_LIMIT | WORKER_CPUS |
 |---|---|---|---|
 | 2 çekirdek / 4 GB | 2 | 3g | 2.0 |
 | 4 çekirdek / 8 GB | 4 | 6g | 4.0 |
 | 8 çekirdek / 16 GB | 8 | 10g | 8.0 |
 
-Çok sayıda kullanıcı aynı anda test başlatsa bile sistem çökmez; kapasiteyi aşan işler sırada bekler. Bekleme süresi ≈ (sıra no ÷ RUN_CONCURRENCY) × ortalama test süresidir. Tek sunucu yetmezse sonraki adım ayrı "test işçisi" konteynerleri ve paylaşımlı kuyruktur (şu an tek sunucu içindir).
+Çok sayıda kullanıcı aynı anda test başlatsa bile sistem çökmez; kapasiteyi aşan işler sırada bekler. Bekleme süresi ≈ (sıra no ÷ RUN_CONCURRENCY) × ortalama test süresidir. Tek sunucu hedeflenmiştir: büyük sunucuda (≈ 32 çekirdek / 64 GB) `RUN_CONCURRENCY` ≈ 24 ile 10 kullanıcı × 5 test için bekleme ≈ 5 dk civarında kalır; OpenAI hesabının RPM/TPM limitini de ayrıca denetleyin. Kesin değerleri sunucu bilgisine göre yönetici belirler (`.env.example` içinde örnek profil var).
 
 ### Yapay zeka sağlayıcı kotası
 
@@ -386,11 +403,21 @@ Bu liste dışındaki adresler senaryo kaydında, test çalıştırmada, tarayı
 
 ### Güvenli kapatma ve yeniden dağıtım
 
-`docker compose up --build -d` konteyneri `SIGTERM` ile kapatır: yeni iş alınmaz, çalışan testler en fazla `SHUTDOWN_GRACE_SECONDS` (varsayılan 90 sn) beklenir. Sırada bekleyen işler bellektedir ve yeniden başlatmada kaybolur; kullanıcı arayüzde "sunucu yeniden başlatılmış olabilir, testi tekrar başlatın" mesajını görür. Mümkünse düşük yoğunluklu saatte dağıtın.
+`docker compose up --build -d` konteyneri `SIGTERM` ile kapatır: yeni iş alınmaz, çalışan testler en fazla `SHUTDOWN_GRACE_SECONDS` (varsayılan 90 sn) beklenir. Redis modunda sırada bekleyen işler Redis'te kalır ve yeniden başlatmada kaybolmaz; **API'yi yeniden dağıtmak koşan testleri etkilemez**. Yalnızca `worker` yeniden başlatılırken koşan testler beklenir (`stop_grace_period: 120s`); süre dolarsa yarıda kalan test "altyapı hatası" ile başarısız olur ve yeniden başlatılmalıdır. Bellek modunda (`QUEUE_DRIVER=memory`) bekleyen işler yeniden başlatmada kaybolur. Mümkünse düşük yoğunluklu saatte dağıtın.
+
+### İşletme (izleme, yedek, kurtarma)
+
+- **Durum:** `docker compose ps` dört servisi de `healthy` göstermelidir. `GET /api/health` Redis ve canlı worker sayısını da bildirir: Redis erişilemezse 503 (`DOWN`), worker yoksa `DEGRADED` (testler sırada bekler ama koşmaz; `docker compose logs worker`).
+- **Günlükler:** `docker compose logs -f worker` (test koşumu), `node-backend` (API), `recorder` (kayıt). Redis kaydı 1 saat sonra biten işleri siler; kalıcı sonuç DPU raporlarındadır.
+- **Yedek:** Kalıcı veri DPU Base'dedir. Redis yalnızca geçici kuyruktur (`redis-data` yedeği zorunlu değil; kaybı sıradaki işleri siler, raporları etkilemez). `test-sessions` kaybolursa kullanıcılar yeniden giriş yapar.
+- **Dağıtım:** `docker compose build && docker compose up -d` (nginx açıkken). Yalnızca arayüz/API değişikliğinde `docker compose up -d node-backend recorder` yeterlidir; worker'a dokunulmaz, koşan testler sürer.
+- **Takılan kuyruk:** worker çalışıyor ama iş ilerlemiyorsa `docker compose restart worker`; yarıda kalan iş başarısız kapatılır, sıradakiler devam eder. Redis'i sıfırlamak gerekirse `docker compose stop node-backend worker && docker volume rm <proje>_redis-data && docker compose up -d`.
+- **Eski davranışa dönüş:** `.env`/compose'ta `APP_ROLE=all`, `QUEUE_DRIVER=memory` verip tek servis çalıştırmak yeterlidir.
+- **Redis güvenliği:** Redis'in `ports:` ile dışarı açılması veya parolasız çalıştırılması yasaktır; yalnızca compose iç ağından erişilir. `REDIS_PASSWORD` gizli tutulur.
 
 ### Sağlık uç noktaları
 
-`/api/live` yalnızca süreç ayakta mı kontrol eder (Docker healthcheck bunu kullanır). `/api/health` DPU bağlantısını da denetler; sonuç 5 sn önbelleklenir.
+`/api/live` yalnızca süreç ayakta mı kontrol eder (Docker healthcheck bunu kullanır). `/api/health` DPU, Redis ve canlı worker sayısını da denetler; sonuç 5 sn önbelleklenir. Worker'ın kendi sağlık ucu yalnızca konteyner içinde `127.0.0.1:3001/live`'dır.
 
 
 ### Yapay zeka adımlarının çözümü (çerçeveden bağımsız)
