@@ -19,6 +19,7 @@ services:
     command: ["sh", "-c", "mkdir -p /tmp/chromium-config /tmp/chromium-cache && exec node server.js"]
     mem_limit: ${APP_MEM_LIMIT:-3g}
     cpus: ${APP_CPUS:-2.0}
+    pids_limit: 768      # bu modda test tarayıcıları da bu konteynerde koşar
     shm_size: ${SHM_SIZE:-1gb}
     ports:
       - "127.0.0.1:3000:3000"
