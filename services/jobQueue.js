@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { env } from '../config/env.js';
 
 // ─── TEST ÇALIŞTIRMA KUYRUĞU ───
 // HTTP isteği testin bitmesini beklemez: iş kuyruğa eklenir, istemciye
@@ -33,8 +32,37 @@ export class UserQueueFullError extends Error {
     }
 }
 
+/**
+ * Boş slot açıldığında seçim: (0) yüksek öncelikli iş (tek çalıştırma), (1) o an en az testi koşan
+ * kullanıcı, (2) eşitlikte slotu en uzun süredir almamış kullanıcı (dönüşümlü), (3) en eski iş.
+ * list: [{ owner, priority }] en eskiden yeniye; running/served: Map(owner -> sayı). Seçilen dizini döner (-1: boş).
+ * Süreç içi kuyruk ve Redis dağıtıcısı AYNI kuralı kullanır.
+ */
+export function pickNext(list, running, served) {
+    let best = -1;
+    let bestPriority = -Infinity;
+    let bestRun = Infinity;
+    let bestServed = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const pr = list[i].priority || 0;
+        const r = running.get(list[i].owner) || 0;
+        const sv = served.get(list[i].owner) || 0;
+        if (pr > bestPriority || (pr === bestPriority && (r < bestRun || (r === bestRun && sv < bestServed)))) {
+            best = i; bestPriority = pr; bestRun = r; bestServed = sv;
+        }
+    }
+    return best;
+}
+
+/** Tahmini bekleme: sıra numarasına ve ortalama süreye göre (iki sürücü için ortak). */
+export function estimateWaitSeconds(position, concurrency, avgDurationMs) {
+    const waves = position > 0 ? Math.ceil(position / Math.max(1, concurrency)) : 0;
+    return waves ? Math.round((waves * avgDurationMs) / 1000) : 0;
+}
+
 export class JobQueue {
-    constructor({ concurrency = 1, maxQueued = 50, maxPerUser = Infinity } = {}) {
+    constructor({ concurrency = 1, maxQueued = 50, maxPerUser = Infinity, runner = null } = {}) {
+        this.runner = runner;          // payload ile eklenen işleri çalıştıran fonksiyon: (payload, { signal }) => sonuç
         this.concurrency = concurrency;
         this.maxQueued = maxQueued;
         this.maxPerUser = maxPerUser;
@@ -54,6 +82,16 @@ export class JobQueue {
         return this.running + this.pending.length;
     }
 
+    /** Kuyrukta (bekleyen olarak) kalan boş yer sayısı. */
+    freeRoom() {
+        return this.maxQueued - this.pending.length;
+    }
+
+    /** Bekleyen + koşan toplam iş (Redis sürücüsüyle aynı adlı yöntem; await ile de kullanılabilir). */
+    getActiveCount() {
+        return this.activeCount;
+    }
+
     ownerLoad(owner) {
         return (this.runningByOwner.get(owner) || 0) + this.pending.filter(j => j.owner === owner).length;
     }
@@ -61,7 +99,9 @@ export class JobQueue {
     /**
      * @param {{ owner: string, meta: object, task: (ctx: { signal: AbortSignal }) => Promise<object> }} options
      */
-    enqueue({ owner, meta = {}, task, priority = 0 }) {
+    enqueue({ owner, meta = {}, task, priority = 0, payload = null }) {
+        if (!task && payload && this.runner) task = (ctx) => this.runner(payload, ctx);
+        if (typeof task !== 'function') throw new Error('İş için task veya (runner ile) payload gerekir.');
         if (this.accepting === false) throw Object.assign(new Error('Sunucu yeniden başlatılıyor; birkaç dakika sonra tekrar deneyin.'), { statusCode: 503 });
         if (this.pending.length >= this.maxQueued) throw new QueueFullError();
         if (this.ownerLoad(owner) >= this.maxPerUser) throw new UserQueueFullError(this.maxPerUser);
@@ -90,22 +130,8 @@ export class JobQueue {
         return this.jobs.get(id) || null;
     }
 
-    // Boş slot açıldığında seçim: (0) yüksek öncelikli iş (tek çalıştırma), (1) o an en az testi koşan
-    // kullanıcı, (2) eşitlikte slotu en uzun süredir almamış kullanıcı (dönüşümlü), (3) en eski iş.
     pickFrom(list, running, served) {
-        let best = -1;
-        let bestPriority = -Infinity;
-        let bestRun = Infinity;
-        let bestServed = Infinity;
-        for (let i = 0; i < list.length; i++) {
-            const pr = list[i].priority || 0;
-            const r = running.get(list[i].owner) || 0;
-            const sv = served.get(list[i].owner) || 0;
-            if (pr > bestPriority || (pr === bestPriority && (r < bestRun || (r === bestRun && sv < bestServed)))) {
-                best = i; bestPriority = pr; bestRun = r; bestServed = sv;
-            }
-        }
-        return best;
+        return pickNext(list, running, served);
     }
 
     pickIndex() {
@@ -130,12 +156,11 @@ export class JobQueue {
 
     view(job) {
         const position = job.status === 'queued' ? this.order().indexOf(job) + 1 : 0;
-        const waves = position > 0 ? Math.ceil(position / Math.max(1, this.concurrency)) : 0;
         return {
             id: job.id,
             status: job.status,
             position,
-            estimatedWaitSeconds: waves ? Math.round((waves * this.avgDurationMs) / 1000) : 0,
+            estimatedWaitSeconds: estimateWaitSeconds(position, this.concurrency, this.avgDurationMs),
             ...job.meta,
             result: job.result,
             error: job.error,
@@ -245,9 +270,3 @@ export class JobQueue {
         return { stillRunning: this.running, queued: this.pending.length };
     }
 }
-
-export const runQueue = new JobQueue({
-    concurrency: env.RUN_CONCURRENCY,
-    maxQueued: env.MAX_QUEUED_RUNS,
-    maxPerUser: env.MAX_QUEUED_PER_USER,
-});

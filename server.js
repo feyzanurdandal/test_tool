@@ -8,11 +8,17 @@ import { env } from './config/env.js';
 import dpu from './config/dpuService.js';
 import { requireCsrfHeader } from './middleware/auth.js';
 import { globalErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
-import authRouter from './routes/auth.js';
-import apiRouter from './routes/index.js';
 import { registerHostPolicy } from './services/hostPolicyService.js';
-import { runQueue } from './services/jobQueue.js';
 import { browserSessions } from './services/browserSessions.js';
+
+// Roller: all (tek süreç) | api (Chromium yok; kuyruğa yazar) | recorder (yalnızca canlı kayıt) — worker ayrı girişte (worker.js).
+const role = env.APP_ROLE;
+const hasQueue = role !== 'recorder';
+const { default: apiRouter } = await import('./routes/index.js');
+const authRouter = hasQueue ? (await import('./routes/auth.js')).default : null;
+const runQueue = hasQueue ? (await import('./services/queue/index.js')).runQueue : null;
+// all + redis: tek süreçte gömülü worker (geliştirme); ayrı worker servisi yoksa testler yine koşar.
+let embeddedWorker = null;
 
 process.umask(0o077);
 // Yönetici "Test İzinli Adresler" listesi ana süreçte DPU ayarlarından okunur.
@@ -64,12 +70,25 @@ app.get('/api/health', async (req, res) => {
     }
     const health = { status: 'UP', timestamp: new Date().toISOString(), services: { server: 'HEALTHY', database: 'UNKNOWN' } };
     let code = 200;
+    if (env.QUEUE_DRIVER === 'redis' && runQueue) {
+        try {
+            await runQueue.ping();
+            health.services.redis = 'HEALTHY';
+            const workers = await runQueue.workerCount();
+            health.services.workers = workers;
+            if (workers === 0 && role === 'api') health.status = 'DEGRADED';     // testler kuyrukta bekler ama koşmaz
+        } catch {
+            health.status = 'DOWN';
+            health.services.redis = 'DOWN';
+            code = 503;
+        }
+    }
     try {
         const dbCheck = await dpu.select('projeler', 1);
         if (dbCheck && dbCheck.success) {
             health.services.database = 'HEALTHY';
         } else {
-            health.status = 'DEGRADED';
+            health.status = health.status === 'DOWN' ? 'DOWN' : 'DEGRADED';
             health.services.database = 'UNHEALTHY';
             code = 503;
         }
@@ -84,23 +103,30 @@ app.get('/api/health', async (req, res) => {
 
 // ─── API ROTALARI ───
 app.use('/api', requireCsrfHeader);
-app.use('/api/auth', authRouter);
+if (authRouter) app.use('/api/auth', authRouter);
 app.use('/api/scenarios', apiRouter);
 app.use('/api', notFoundHandler);
 
 // ─── STATİK DOSYALAR & SPA ───
-const publicDir = path.join(process.cwd(), 'public');
-app.use(express.static(publicDir, { index: 'index.html' }));
-app.get(/^(?!\/api).*$/, (req, res) => {
-    res.sendFile(path.join(publicDir, 'index.html'));
-});
+if (role !== 'recorder') {
+    const publicDir = path.join(process.cwd(), 'public');
+    app.use(express.static(publicDir, { index: 'index.html' }));
+    app.get(/^(?!\/api).*$/, (req, res) => {
+        res.sendFile(path.join(publicDir, 'index.html'));
+    });
+}
 
 app.use(notFoundHandler);
 app.use(globalErrorHandler);
 
+if (role === 'all' && env.QUEUE_DRIVER === 'redis') {
+    const [{ RunWorker }, { executeJob }] = await Promise.all([import('./services/queue/redisWorker.js'), import('./services/queue/runJob.js')]);
+    embeddedWorker = await new RunWorker({ runner: executeJob, concurrency: env.RUN_CONCURRENCY, onReaped: (job) => { if (job.payload?.liveId) browserSessions.finishLive(job.payload.liveId); } }).start();
+}
+
 const server = app.listen(env.PORT, () => {
-    const q = runQueue.stats();
-    console.log(`Sunucu http://localhost:${env.PORT} üzerinde aktif (eşzamanlı test: ${q.concurrency}, kuyruk sınırı: ${q.maxQueued})`);
+    const detail = runQueue ? ` (eşzamanlı test: ${env.RUN_CONCURRENCY}, kuyruk sınırı: ${env.MAX_QUEUED_RUNS}, kuyruk: ${env.QUEUE_DRIVER})` : '';
+    console.log(`Sunucu http://localhost:${env.PORT} üzerinde aktif [rol: ${role}]${detail}`);
 });
 // Uzun süren istekler (AI çeviri) için Node'un varsayılan zaman aşımları yeterlidir; nginx tarafı ayarlıdır.
 server.keepAliveTimeout = 65_000;
@@ -116,8 +142,9 @@ async function shutdown(signal) {
     console.log(`[${signal}] Kapatma başladı: yeni iş alınmıyor, çalışan testler bekleniyor...`);
     server.close();
     const graceMs = (Number(process.env.SHUTDOWN_GRACE_SECONDS) || 90) * 1000;
-    const result = await runQueue.shutdown(graceMs);
-    if (result.stillRunning) console.warn(`Süre doldu: ${result.stillRunning} test yarıda kesildi, ${result.queued} bekleyen iş kaybedildi.`);
+    // api: koşan testler worker'dadır, beklenmez. all+redis: gömülü worker beklenir. all+memory: süreç içi kuyruk beklenir.
+    const result = embeddedWorker ? await embeddedWorker.shutdown(graceMs) : runQueue ? await runQueue.shutdown(role === 'api' ? 0 : graceMs) : { stillRunning: 0, queued: 0 };
+    if (result.stillRunning) console.warn(`Süre doldu: ${result.stillRunning} test yarıda kesildi; ${result.queued} bekleyen iş ${env.QUEUE_DRIVER === 'redis' ? 'Redis içinde korunuyor.' : 'kaybedildi.'}`);
     await browserSessions.closeAll().catch(() => {});
     process.exit(0);
 }

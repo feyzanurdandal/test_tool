@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { startNetworkProxy, browserNetworkArgs, installBrowserNetworkGuard } from '../utils/networkProxy.js';
@@ -8,18 +9,37 @@ import { recordedActionSchema } from '../schemas/recording.js';
 import { safeChildEnv } from '../utils/safeEnv.js';
 import { installRecorderScript } from '../utils/recordedActions.js';
 
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const liveRoot=()=>process.env.LIVE_DIR||path.join(process.cwd(),'runtime');
+const readJson=file=>{try{return JSON.parse(fsSync.readFileSync(file,'utf8'));}catch{return null;}};
 const fail=(message,statusCode=400)=>Object.assign(new Error(message),{statusCode});
 export class BrowserSessions {
     constructor({launch=options=>chromium.launch(options),proxy=startNetworkProxy,checkUrl=isSafeUrl,guard=installBrowserNetworkGuard,now=Date.now}={}) {
         Object.assign(this,{launch,proxy,checkUrl,guard,now});this.sessions=new Map();
         this.timer=setInterval(()=>this.cleanup(),30000);this.timer.unref();
     }
+    // Canlı test oturumları diske yazılır: API, worker ve recorder ayrı süreçlerdir; hepsi aynı volume'den okur/yazar.
+    liveDir(id){if(!UUID.test(String(id)))throw fail('Geçersiz oturum kimliği.',404);return path.join(liveRoot(),'live_'+id);}
+    loadLive(id) {
+        let dir;try{dir=this.liveDir(id);}catch{return null;}
+        const meta=readJson(path.join(dir,'meta.json'));if(!meta)return null;
+        const st=readJson(path.join(dir,'state.json'))||{};
+        return {id:meta.id,mode:'live',owner:String(meta.owner),projectName:meta.projectName,createdAt:meta.createdAt,lastSeen:this.now(),dir,state:st.state||'queued',finishedAt:st.finishedAt};
+    }
+    writeLiveState(dir,state,finishedAt) {
+        try{fsSync.mkdirSync(dir,{recursive:true,mode:0o700});fsSync.writeFileSync(path.join(dir,'state.json'),JSON.stringify({state,finishedAt}));}catch{/* best-effort */}
+    }
+    /** Yalnızca kimlikten canlı oturum başvurusu (kuyruk/worker ile paylaşılan durum diskte). */
+    liveRef(id){return this.sessions.get(id)||{id,mode:'live',dir:this.liveDir(id)};}
     get(id,owner) {
-        const s=this.sessions.get(id);
+        let s=this.sessions.get(id);
+        if(!s)s=this.loadLive(id);
+        else if(s.mode==='live')Object.assign(s,this.loadLive(id)||{});
         if(!s || s.owner!==String(owner))throw fail('Tarayıcı oturumu bulunamadı veya süresi doldu.',404);
         return s;
     }
     info(s) {
+        if(s.mode==='live'){const d=this.loadLive(s.id);if(d)Object.assign(s,{state:d.state,finishedAt:d.finishedAt});}
         return {id:s.id,mode:s.mode,state:s.state,projectName:s.projectName,targetUrl:s.page?.url()||s.targetUrl,
             count:s.steps?.length||0,message:s.message||'',width:1280,height:720,
             steps:s.mode==='record'?s.steps.map(step=>({...step,value:step.target?.inputType==='password'?'••••••':step.value})):[],
@@ -33,7 +53,12 @@ export class BrowserSessions {
         if(open.length>=max)throw fail(`Şu anda en fazla ${max} kayıt oturumu aynı anda açılabiliyor ve hepsi dolu. Birkaç dakika sonra tekrar deneyin.`,429);
     }
     liveRunningCount() {
-        return [...this.sessions.values()].filter(s=>s.mode==='live' && s.state==='running').length;
+        let n=0;
+        try{for(const name of fsSync.readdirSync(liveRoot())) {
+            if(!name.startsWith('live_'))continue;
+            if(readJson(path.join(liveRoot(),name,'state.json'))?.state==='running')n++;
+        }}catch{/* dizin yok */}
+        return n;
     }
     async start({owner,projectName,targetUrl}) {
         this.checkRecordCapacity(owner);
@@ -144,14 +169,39 @@ export class BrowserSessions {
     async close(s) {s.state='closed';await s.chain;await this.release(s);if(s.dir)await fs.rm(s.dir,{recursive:true,force:true});this.sessions.delete(s.id);}
     createLive({owner,projectName}) {
         const s={id:crypto.randomUUID(),mode:'live',owner:String(owner),projectName,state:'queued',createdAt:this.now(),lastSeen:this.now()};
-        s.dir=path.join(process.cwd(),'runtime','live_'+s.id);this.sessions.set(s.id,s);return s;
+        s.dir=this.liveDir(s.id);this.sessions.set(s.id,s);
+        try{fsSync.mkdirSync(s.dir,{recursive:true,mode:0o700});
+            fsSync.writeFileSync(path.join(s.dir,'meta.json'),JSON.stringify({id:s.id,owner:s.owner,projectName,createdAt:s.createdAt}));
+            this.writeLiveState(s.dir,'queued');}catch{/* disk yazılamazsa yalnızca bellekte kalır */}
+        return s;
     }
-    async prepareLive(s) {await fs.mkdir(s.dir,{recursive:true,mode:0o700});s.state='running';return path.join(s.dir,'frame.jpg');}
-    finishLive(s) {s.state='finished';s.finishedAt=this.now();}
+    async prepareLive(ref) {
+        const s=typeof ref==='string'?this.liveRef(ref):ref;
+        await fs.mkdir(s.dir,{recursive:true,mode:0o700});s.state='running';this.writeLiveState(s.dir,'running');return path.join(s.dir,'frame.jpg');
+    }
+    finishLive(ref) {
+        const s=typeof ref==='string'?this.liveRef(ref):ref;
+        s.state='finished';s.finishedAt=this.now();this.writeLiveState(s.dir,'finished',s.finishedAt);
+    }
+    // Kapanışta yalnızca kayıt oturumları kapatılır; canlı test kareleri başka süreçte (worker) koşan testlere aittir.
     async closeAll() {
-        for (const s of [...this.sessions.values()]) await this.close(s).catch(() => {});
+        for (const s of [...this.sessions.values()]) {
+            if(s.mode==='live'){this.sessions.delete(s.id);continue;}
+            await this.close(s).catch(() => {});
+        }
+    }
+    cleanupDisk() {
+        let names;try{names=fsSync.readdirSync(liveRoot());}catch{return;}
+        for(const name of names) {
+            if(!name.startsWith('live_')||this.sessions.has(name.slice(5)))continue;
+            const dir=path.join(liveRoot(),name),meta=readJson(path.join(dir,'meta.json')),st=readJson(path.join(dir,'state.json'))||{};
+            const expired=!meta?this.now()-(fsSync.statSync(dir,{throwIfNoEntry:false})?.mtimeMs||0)>7200000
+                :(st.finishedAt?this.now()-st.finishedAt>120000:this.now()-meta.createdAt>7200000);
+            if(expired)fsSync.rmSync(dir,{recursive:true,force:true});
+        }
     }
     async cleanup() {
+        try{this.cleanupDisk();}catch{/* best-effort */}
         for(const s of this.sessions.values()) {
             const expired=s.mode==='live'?(s.finishedAt?this.now()-s.finishedAt>120000:this.now()-s.createdAt>7200000):this.now()-s.lastSeen>120000 || this.now()-s.createdAt>900000;
             if(expired)await this.close(s).catch(()=>{});

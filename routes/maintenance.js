@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
-import { runQueue } from '../services/jobQueue.js';
+import { runQueue } from '../services/queue/index.js';
 import { emptyDirectory } from '../utils/emptyDirectory.js';
 
 const router = express.Router();
@@ -12,7 +12,7 @@ const CACHE_DIR = path.join(process.cwd(), 'cache');
 // Test çalışırken Stagehand önbelleği kullanıldığı için aktif iş varken reddedilir.
 // Çalışma anı adım dosyaları artık ayrı klasörde (runtime/) olduğu için etkilenmez.
 router.post('/cache/clear', requireAuth, requireAdmin, async (req, res, next) => {
-    if (runQueue.activeCount > 0) {
+    if (await runQueue.getActiveCount() > 0) {
         return res.status(409).json({ error: 'Şu anda çalışan veya sırada bekleyen testler var. Bittikten sonra tekrar deneyin.' });
     }
 
