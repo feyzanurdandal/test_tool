@@ -1,0 +1,13 @@
+/* Rapor detay penceresi: solda yapay zeka yorumu + hata detayı, sağda adımlar; her sütun kendi içinde kayar. */
+.rm-body { display: flex; flex-direction: column; gap: 1rem; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.rm-side { display: flex; flex-direction: column; gap: 1rem; min-height: 0; }
+/* Yorum ve hata kartlarının ikisi de gizliyse sol sütun hiç yer kaplamaz (adımlar tüm genişliği kullanır) */
+.rm-side:not(:has(> :not(.hidden))) { display: none; }
+.rm-main { flex: 1 1 auto; min-width: 0; min-height: 12rem; display: flex; flex-direction: column; gap: 0.75rem; }
+
+@media (min-width: 1024px) {
+    .rm-dialog.rm-dialog { max-width: 72rem; height: 100%; max-height: 52rem; }
+    .rm-body { flex-direction: row; overflow: hidden; }
+    .rm-side { flex: 0 0 40%; max-width: 40%; overflow-y: auto; padding-right: 0.25rem; }
+    .rm-steps { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+}

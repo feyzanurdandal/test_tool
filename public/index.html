@@ -11,6 +11,7 @@
     <script src="vendor/lucide.min.js"></script>
     <link rel="stylesheet" href="css/browser-panel.css">
     <link rel="stylesheet" href="css/jobs-panel.css">
+    <link rel="stylesheet" href="css/report-modal.css">
 </head>
 <body class="bg-[#09090b] text-[#fafafa] min-h-screen flex flex-col antialiased select-none">
 
@@ -587,7 +588,7 @@
 
     <!-- Rapor Detay Pop-Up Modalı -->
     <div id="report-detail-modal" class="hidden fixed inset-0 bg-black/70 backdrop-blur-md flex items-center justify-center p-4 z-50 overflow-hidden animate-fade-in">
-        <div class="w-full max-w-4xl max-h-full flex flex-col gap-4 bg-[#18181b] border border-[rgba(255,255,255,0.08)] p-6 rounded-2xl shadow-2xl">
+        <div class="rm-dialog w-full max-w-4xl max-h-full flex flex-col gap-4 bg-[#18181b] border border-[rgba(255,255,255,0.08)] p-6 rounded-2xl shadow-2xl">
             
             <div class="shrink-0 flex items-center justify-between border-b border-[rgba(255,255,255,0.06)] pb-4">
                 <div class="flex items-center gap-3">
@@ -607,7 +608,10 @@
                 </button>
             </div>
 
-            <div id="modal-report-ai-card" class="hidden shrink-0 max-h-60 overflow-y-auto bg-indigo-500/10 border border-indigo-500/20 rounded-xl p-4 text-indigo-200">
+            <!-- Sol: yorum + hata (kendi içinde kayar) | Sağ: adımlar (kendi içinde kayar) -->
+            <div class="rm-body">
+            <div class="rm-side">
+            <div id="modal-report-ai-card" class="hidden bg-indigo-500/10 border border-indigo-500/20 rounded-xl p-4 text-indigo-200">
                 <div class="flex items-center justify-between gap-2 mb-1.5">
                     <div class="flex items-center gap-2">
                         <i data-lucide="sparkles" class="w-4 h-4 text-indigo-300 shrink-0"></i>
@@ -625,7 +629,7 @@
                 <p class="text-[10px] text-zinc-500 mt-2">Bu yorum otomatik üretilir. Adım durumunu değiştirmez; UI testlerinde senaryo sonucu bu değerlendirmeye göre belirlenir, güvenlik testlerinde yalnızca tavsiyedir.</p>
             </div>
 
-            <div id="modal-report-error-card" class="hidden shrink-0 max-h-32 overflow-y-auto bg-rose-500/10 border border-rose-500/20 rounded-xl p-4 text-rose-400">
+            <div id="modal-report-error-card" class="hidden bg-rose-500/10 border border-rose-500/20 rounded-xl p-4 text-rose-400">
                 <div class="flex items-center gap-2 mb-1.5">
                     <i data-lucide="alert-octagon" class="w-4 h-4 text-rose-400 shrink-0"></i>
                     <span class="text-xs font-bold uppercase tracking-wider">Hata Detayı</span>
@@ -633,7 +637,9 @@
                 <pre id="modal-report-error-text" class="text-xs font-mono whitespace-pre-wrap leading-relaxed select-text font-semibold"></pre>
             </div>
 
-            <div class="flex flex-col gap-3 flex-1 min-h-0">
+            </div>
+
+            <div class="rm-main">
                 <div class="shrink-0 flex items-center justify-between border-b border-[rgba(255,255,255,0.06)] pb-2">
                     <span class="text-xs uppercase font-bold tracking-wider text-zinc-400 flex items-center gap-1.5">
                         <i data-lucide="list-checks" class="w-4 h-4 text-[#3b82f6]"></i> Test Senaryo Adımları ve Log Karşılıkları
@@ -641,8 +647,9 @@
                     <span id="modal-report-step-count" class="text-[11px] font-mono text-zinc-400 bg-zinc-800 px-2 py-0.5 rounded-md">0 Adım</span>
                 </div>
                 
-                <div id="modal-report-steps-container" class="space-y-2.5 flex-1 min-h-0 overflow-y-auto pr-1">
+                <div id="modal-report-steps-container" class="rm-steps space-y-2.5 pr-1">
                 </div>
+            </div>
             </div>
 
             <div class="shrink-0 flex items-center justify-between border-t border-[rgba(255,255,255,0.06)] pt-4">
