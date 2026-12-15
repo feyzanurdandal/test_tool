@@ -1,9 +1,35 @@
 # Yerel geliştirme için: SSL sertifikası olmadan panele erişim.
 # Port yalnızca bu bilgisayara (127.0.0.1) açılır, ağdaki diğer cihazlar erişemez.
-#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build node-backend
+#
+# Varsayılan: tek süreç (APP_ROLE=all) + Redis kuyruğu + gömülü worker; ayrı worker/recorder servisleri başlatılmaz.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build node-backend redis
+# Üretimdeki ayrık yapıyı denemek için tüm servisler:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile split up --build
 services:
   node-backend:
     environment:
-      - NODE_ENV=development
+      NODE_ENV: development
+      APP_ROLE: all
+      RUN_CONCURRENCY: ${RUN_CONCURRENCY:-2}
+      RECORD_MAX: ${RECORD_MAX:-2}
+      DOCKER_ENV: "true"
+      HEADLESS: "true"
+      XDG_CONFIG_HOME: /tmp/chromium-config
+      XDG_CACHE_HOME: /tmp/chromium-cache
+    command: ["sh", "-c", "mkdir -p /tmp/chromium-config /tmp/chromium-cache && exec node server.js"]
+    mem_limit: ${APP_MEM_LIMIT:-3g}
+    cpus: ${APP_CPUS:-2.0}
+    shm_size: ${SHM_SIZE:-1gb}
     ports:
       - "127.0.0.1:3000:3000"
+    volumes:
+      - test-run-data:/app/run-data
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+      - /app/runtime:rw,nosuid,nodev,noexec,size=64m,mode=1777
+  worker:
+    profiles: ["split"]
+  recorder:
+    profiles: ["split"]
+  nginx:
+    profiles: ["split"]

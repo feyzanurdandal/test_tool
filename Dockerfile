@@ -17,7 +17,7 @@ RUN npm run build:css
 
 RUN npm prune --omit=dev --no-audit --no-fund
 
-RUN mkdir -p /app/cache/ai-security /app/runtime /app/sessions /app/run-data && chown -R pwuser:pwuser /app
+RUN mkdir -p /app/cache/ai-security /app/runtime /app/sessions /app/run-data /app/live && chown -R pwuser:pwuser /app
 
 ENV DOCKER_ENV=true
 ENV NODE_ENV=production
@@ -27,4 +27,5 @@ USER pwuser
 
 EXPOSE 3000
 
+# Rol docker-compose.yml'de belirlenir: node server.js (API/recorder) veya node worker.js (test koşucusu)
 CMD ["node", "server.js"]
