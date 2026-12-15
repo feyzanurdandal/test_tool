@@ -179,6 +179,8 @@ services:
     image: redis:7-alpine
     container_name: test_tool_redis
     restart: always
+    # cap_drop ALL ile root, redis kullanıcısına ait /data'ya yazamaz; doğrudan redis kullanıcısıyla çalıştırılır.
+    user: redis
     mem_limit: ${REDIS_MEM_LIMIT:-256m}
     cpus: 0.5
     read_only: true
