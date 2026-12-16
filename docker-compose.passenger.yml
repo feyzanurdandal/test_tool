@@ -7,6 +7,15 @@ services:
       args:
         WITH_PASSENGER: "1"
     image: test-tool-node-backend-passenger
+    # Klasik nginx modeli: ana süreç root başlar (yalnızca root'un okuyabildiği TLS anahtarını okur),
+    # nginx işçileri ve Node uygulaması pwuser ile çalışır; uygulama anahtarı okuyamaz.
+    user: root
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - KILL
+      - DAC_OVERRIDE   # Passenger, pwuser için açtığı geçici başlatma klasörünü okuyabilsin
     command:
       - sh
       - -c
