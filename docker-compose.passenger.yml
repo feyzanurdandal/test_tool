@@ -1,0 +1,37 @@
+# DENEME: nginx ve node-backend tek konteynerde, Node'u Phusion Passenger yönetir. worker, recorder, redis değişmez.
+#   docker compose -f docker-compose.yml -f docker-compose.passenger.yml up --build -d
+services:
+  node-backend:
+    build:
+      context: .
+      args:
+        WITH_PASSENGER: "1"
+    image: test-tool-node-backend-passenger
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /tmp/passenger /tmp/passenger-buffers /tmp/nginx-empty /tmp/nginx-prefix
+        # Ortam değişkenlerinin yalnızca ADLARI yazılır (değerler değil). PORT'u Passenger kendisi verir.
+        awk 'BEGIN { for (k in ENVIRON) if (k ~ /^[A-Z_][A-Z0-9_]*$$/ && k !~ /^(PORT|HOME|PATH|PWD|SHLVL|HOSTNAME)$$/) print "env " k ";" }' > /tmp/nginx-env.conf
+        exec nginx -p /tmp/nginx-prefix/ -c /etc/nginx/test-tool.conf -g 'daemon off;'
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - ./nginx.passenger.conf:/etc/nginx/test-tool.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+      - ./certbot-www:/var/www/certbot
+    healthcheck:
+      # nginx + Passenger + Node zincirinin tamamından geçer
+      test: ["CMD", "curl", "-kfsS", "-o", "/dev/null", "https://127.0.0.1:8443/api/live"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      recorder:
+        condition: service_healthy
+
+  # nginx artık node-backend'in içinde; ayrı servis başlatılmaz.
+  nginx:
+    profiles: ["klasik"]
