@@ -8,7 +8,7 @@ Doğal dilde yazılan UI ve güvenlik senaryolarını AI ile Playwright/Stagehan
 - OpenAI / Gemini / yapılandırılmış diğer AI sağlayıcıları
 - DPU Base
 - Tailwind CSS 3: yerelde derlenen stiller ve yerel ikonlar
-- Docker ve Docker Compose: backend + nginx
+- Docker ve Docker Compose: nginx + Phusion Passenger, backend ile aynı konteynerde
 
 Docker kullanıyorsanız Docker Desktop'ın Linux konteynerleriyle çalışır durumda olması gerekir. Host bilgisayara Node.js kurmak Docker çalıştırması için zorunlu değildir. Docker dışı kullanımda Node.js 22+ gerekir. Git yalnızca depoyla çalışmak için gereklidir.
 
@@ -72,7 +72,7 @@ AI anahtarları yönetici Ayarlar panelinden yönetilebilir. Docker yapılandır
 
 ## Docker ile yerel test — sertifikasız
 
-Bu yöntem backend'i (tek süreç + gömülü worker) ve Redis'i başlatır, portu **127.0.0.1:3000** üzerinde açar; `.env` içinde `REDIS_PASSWORD` tanımlı olmalıdır. Ayrık servisleri (worker/recorder/nginx) denemek için komuta `--profile split` eklenir. Docker içindeki Chromium headless çalışır. nginx/TLS bu yöntemle test edilmez.
+Bu yöntem backend'i (tek süreç + gömülü worker) ve Redis'i başlatır, portu **127.0.0.1:3000** üzerinde açar; `.env` içinde `REDIS_PASSWORD` tanımlı olmalıdır. Ayrık servisleri (worker/recorder) denemek için komuta `--profile split` eklenir. Docker içindeki Chromium headless çalışır. nginx/TLS bu yöntemle test edilmez.
 
 Docker Desktop'ı açın. Aynı portu kullanan `npm start` sürecini durdurun. Proje kökünde:
 
@@ -122,13 +122,13 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml down
 
 ## Docker ile üretim — nginx ve HTTPS
 
-Üretimde yalnızca nginx'in 80/443 portları yayımlanır. Backend'in 3000 portu host'a açılmaz.
+Üretimde nginx, `node-backend` konteynerinin içinde çalışır ve Node'u Phusion Passenger başlatır (ayrı nginx konteyneri yoktur). Yalnızca 80/443 portları yayımlanır.
 
 Başlatmadan önce:
 
 - DPU_BASE_URL **HTTPS** olmalıdır; DPU kimlik bilgileri ve güçlü JWT_SECRET doldurulmalıdır.
 - `certs/fullchain.pem` ve `certs/privkey.pem` bulunmalıdır. Sertifika alan adınız için geçerli olmalıdır.
-- `nginx.conf` içindeki **iki** `server_name localhost;` satırını gerçek alan adınızla değiştirin.
+- `nginx.passenger.conf` içindeki **iki** `server_name localhost;` satırını gerçek alan adınızla değiştirin.
 - Alan adı/DNS, güvenlik duvarı ve 80/443 erişimini sunucuya göre ayarlayın.
 - Sertifika yenilemesini ayrıca kurun. Compose otomatik sertifika üretmez/yenilemez; yalnızca ACME challenge dizinini sunar.
 - Yerel geliştirme konteyneri çalışıyorsa önce önceki bölümdeki `down` komutuyla kapatın.
@@ -137,11 +137,10 @@ Başlatmadan önce:
 docker compose config --quiet
 docker compose up --build -d
 docker compose ps
-docker compose logs --tail=100 node-backend nginx
-docker compose exec nginx nginx -t
+docker compose logs --tail=100 node-backend
 ```
 
-Panel: **https://alan-adiniz**. Tarayıcıda sertifika uyarısı olmamalı. `http://alan-adiniz` HTTPS'e yönlenmelidir. `docker compose ps` çıktısında backend için `3000/tcp` görülebilir; **host port eşlemesi** görünmemelidir. nginx için 80/443 eşlemeleri beklenir.
+Panel: **https://alan-adiniz**. Tarayıcıda sertifika uyarısı olmamalı. `http://alan-adiniz` HTTPS'e yönlenmelidir. `docker compose ps` çıktısında `node-backend` için 80/443 eşlemeleri beklenir.
 
 Gerçek alan adınızı yazarak kontrol edin:
 
@@ -221,11 +220,11 @@ npm audit
 
 ### Servisler ve roller
 
-Aynı imaj `APP_ROLE` ile üç rolde çalışır; Docker'da dört konteyner + nginx vardır:
+Aynı imaj `APP_ROLE` ile üç rolde çalışır; Docker'da dört konteyner vardır:
 
 | Servis | Rol | Görev | Chromium |
 |---|---|---|---|
-| node-backend | `api` | Arayüz, API, kimlik doğrulama; testleri Redis kuyruğuna yazar | yok |
+| node-backend | `api` | nginx + Passenger; arayüz, API, kimlik doğrulama; testleri Redis kuyruğuna yazar | yok |
 | worker | `worker` (`node worker.js`) | Kuyruktan test alır, Playwright/Stagehand ile koşturur, raporu yazar | var |
 | recorder | `recorder` | Tarayıcıdan kayıt ve canlı izleme karesi (nginx `/api/scenarios/browser/` yolunu buraya yönlendirir) | var |
 | redis | – | Kalıcı kuyruk; yalnızca iç ağda, parolalı, `appendonly` açık | – |
@@ -411,7 +410,7 @@ Bu liste dışındaki adresler senaryo kaydında, test çalıştırmada, tarayı
 - **Durum:** `docker compose ps` dört servisi de `healthy` göstermelidir. `GET /api/health` Redis ve canlı worker sayısını da bildirir: Redis erişilemezse 503 (`DOWN`), worker yoksa `DEGRADED` (testler sırada bekler ama koşmaz; `docker compose logs worker`).
 - **Günlükler:** `docker compose logs -f worker` (test koşumu), `node-backend` (API), `recorder` (kayıt). Redis kaydı 1 saat sonra biten işleri siler; kalıcı sonuç DPU raporlarındadır.
 - **Yedek:** Kalıcı veri DPU Base'dedir. Redis yalnızca geçici kuyruktur (`redis-data` yedeği zorunlu değil; kaybı sıradaki işleri siler, raporları etkilemez). `test-sessions` kaybolursa kullanıcılar yeniden giriş yapar.
-- **Dağıtım:** `docker compose build && docker compose up -d` (nginx açıkken). Yalnızca arayüz/API değişikliğinde `docker compose up -d node-backend recorder` yeterlidir; worker'a dokunulmaz, koşan testler sürer.
+- **Dağıtım:** `docker compose build && docker compose up -d`. Yalnızca arayüz/API değişikliğinde `docker compose up -d node-backend recorder` yeterlidir; worker'a dokunulmaz, koşan testler sürer.
 - **Takılan kuyruk:** worker çalışıyor ama iş ilerlemiyorsa `docker compose restart worker`; yarıda kalan iş başarısız kapatılır, sıradakiler devam eder. Redis'i sıfırlamak gerekirse `docker compose stop node-backend worker && docker volume rm <proje>_redis-data && docker compose up -d`.
 - **Eski davranışa dönüş:** `.env`/compose'ta `APP_ROLE=all`, `QUEUE_DRIVER=memory` verip tek servis çalıştırmak yeterlidir.
 - **Redis güvenliği:** Redis'in `ports:` ile dışarı açılması veya parolasız çalıştırılması yasaktır; yalnızca compose iç ağından erişilir. `REDIS_PASSWORD` gizli tutulur.

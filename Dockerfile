@@ -3,8 +3,8 @@ FROM mcr.microsoft.com/playwright:v1.61.1-noble
 
 WORKDIR /app
 
-# DENEME: yalnızca API imajı için nginx + Phusion Passenger (docker-compose.passenger.yml bunu WITH_PASSENGER=1 ile derler).
-# Varsayılan derlemede (worker, recorder, klasik kurulum) hiçbir şey kurulmaz.
+# Yalnızca API imajı için nginx + Phusion Passenger (docker-compose.yml, node-backend servisini WITH_PASSENGER=1 ile derler).
+# Varsayılan derlemede (worker, recorder, geliştirme) hiçbir şey kurulmaz.
 ARG WITH_PASSENGER=0
 RUN if [ "$WITH_PASSENGER" = "1" ]; then set -eux; \
       apt-get update; \

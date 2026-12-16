@@ -3,10 +3,22 @@
 #
 # Varsayılan: tek süreç (APP_ROLE=all) + Redis kuyruğu + gömülü worker; ayrı worker/recorder servisleri başlatılmaz.
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build node-backend redis
-# Üretimdeki ayrık yapıyı denemek için tüm servisler:
+# worker ve recorder servislerini de başlatmak için:
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile split up --build
 services:
   node-backend:
+    # Geliştirmede nginx ve Passenger yok: düz "node server.js", düz imaj, yetkisiz kullanıcı.
+    build:
+      args:
+        WITH_PASSENGER: "0"
+    image: test-tool-node-backend-dev
+    user: pwuser
+    cap_add: !reset []
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+    depends_on: !override
+      redis:
+        condition: service_healthy
     environment:
       NODE_ENV: development
       APP_ROLE: all
@@ -21,9 +33,12 @@ services:
     cpus: ${APP_CPUS:-2.0}
     pids_limit: 768      # bu modda test tarayıcıları da bu konteynerde koşar
     shm_size: ${SHM_SIZE:-1gb}
-    ports:
+    ports: !override
       - "127.0.0.1:3000:3000"
-    volumes:
+    volumes: !override
+      - test-cache:/app/cache
+      - test-sessions:/app/sessions
+      - test-live:/app/live
       - test-run-data:/app/run-data
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=512m,mode=1777
@@ -31,6 +46,4 @@ services:
   worker:
     profiles: ["split"]
   recorder:
-    profiles: ["split"]
-  nginx:
     profiles: ["split"]
